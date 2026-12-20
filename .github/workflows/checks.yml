@@ -1,0 +1,119 @@
+name: checks
+
+# Every pull request, and every push to main so that the default branch
+# always shows the result of its own head commit.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# The checks only read the repository. No job gets a token that can write.
+permissions:
+  contents: read
+
+# Actions are pinned to a commit and container images to a digest: a tag can
+# be moved to different code, a commit SHA and a digest cannot.
+#
+# Every job has a time limit: the default is six hours, and a pull that hangs
+# should fail in minutes.
+
+jobs:
+  terraform:
+    name: Terraform module
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: terraform/modules/intake_storage
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.2
+          # The wrapper rewrites exit codes and output; plain terraform is
+          # what runs on a laptop, so the same is used here.
+          terraform_wrapper: false
+
+      - name: Format
+        run: terraform fmt -check -recursive -diff
+
+      # readonly: the runner may not extend the lock file. The committed file
+      # must therefore hold an h1 hash for this runner's platform
+      # (linux_amd64); without it Validate rejects the unpacked provider.
+      - name: Init
+        run: terraform init -input=false -lockfile=readonly
+
+      - name: Validate
+        run: terraform validate
+
+      # Mock provider: no AWS account, no credentials, nothing is created.
+      - name: Unit tests
+        run: terraform test
+
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: v0.64.0
+
+      - name: Lint
+        env:
+          # tflint downloads its AWS rule set from GitHub releases; the token
+          # only lifts the anonymous rate limit.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tflint --init
+          tflint --format compact
+
+  security:
+    name: Security scans
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history: a secret that was committed and later removed is
+          # still in the repository.
+          fetch-depth: 0
+
+      # Terraform misconfigurations, every severity. A finding is either
+      # fixed or switched off next to the resource with a written reason.
+      - name: Misconfiguration scan (Trivy 0.76.2)
+        run: >
+          docker run --rm -v "$PWD:/src:ro"
+          aquasec/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+          config --exit-code 1 /src
+
+      - name: Secret scan (gitleaks 8.30.1)
+        run: >
+          docker run --rm -v "$PWD:/src:ro"
+          ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git --redact --no-banner /src
+
+  repository:
+    name: Workflow and document checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Workflow lint (actionlint 1.7.12)
+        run: >
+          docker run --rm -v "$PWD:/src:ro" -w /src
+          rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+          -color
+
+      # The assignment allows 1,500 words and one diagram. Text inside code
+      # fences (the diagram source) is not counted as words.
+      - name: Design document limits
+        run: |
+          # shellcheck disable=SC2016 # the backticks are a Markdown fence, not a command
+          words=$(sed '/^```/,/^```/d' DESIGN.md | wc -w)
+          diagrams=$(grep -c '^```mermaid' DESIGN.md)
+          echo "words: $words (limit 1500), diagrams: $diagrams (limit 1)"
+          test "$words" -le 1500
+          test "$diagrams" -eq 1

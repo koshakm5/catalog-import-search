@@ -1,0 +1,13 @@
+# Terraform working files. The lock file (.terraform.lock.hcl) is committed
+# on purpose: it pins the provider build that the checks ran against.
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+
+# Variable files may carry account-specific values.
+*.tfvars
+*.tfvars.json
+
+.DS_Store
